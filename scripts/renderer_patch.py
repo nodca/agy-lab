@@ -54,6 +54,22 @@ def find_renderer(binary):
     return local, central, data_start, size
 
 
+def compress_renderer(data, capacity):
+    smallest = None
+    # zlib implementations can choose different blocks. Try a smaller memory
+    # level only if the default stream doesn't fit the original ZIP entry.
+    for memory_level in (zlib.DEF_MEM_LEVEL, 7):
+        compressor = zlib.compressobj(level=9, wbits=-15, memLevel=memory_level)
+        compressed = compressor.compress(data) + compressor.flush()
+        if len(compressed) <= capacity:
+            return compressed
+        smallest = len(compressed) if smallest is None else min(smallest, len(compressed))
+    raise RuntimeError(
+        f"Patched renderer no longer fits in the language server "
+        f"({smallest} bytes compressed, {capacity} available; zlib {zlib.ZLIB_RUNTIME_VERSION})"
+    )
+
+
 def patch_renderer(binary_path):
     """Patch the embedded renderer in place and return the patched source."""
     with Path(binary_path).open("r+b") as stream:
@@ -62,10 +78,7 @@ def patch_renderer(binary_path):
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
             patched = patch_source(source)
             updated = patched.encode("utf-8")
-            compressor = zlib.compressobj(level=9, wbits=-15)
-            compressed = compressor.compress(updated) + compressor.flush()
-            if len(compressed) > size:
-                raise RuntimeError("Patched renderer no longer fits in the language server")
+            compressed = compress_renderer(updated, size)
             metadata = struct.pack("<III", zlib.crc32(updated), len(compressed), len(updated))
             binary[local + 14:local + 26] = metadata
             binary[central + 16:central + 28] = metadata
